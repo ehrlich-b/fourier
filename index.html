@@ -157,7 +157,13 @@ canvas {
 <input type="file" id="fileInput" accept="image/*" style="display:none">
 
 <script src="https://cdn.jsdelivr.net/npm/pako@2.1.0/dist/pako.min.js"></script>
-<script>
+<script type="module">
+import { grayFromImageData, cannyEdgeMap, traceContours, mergeContours } from './src/canny.js';
+import { orderContours } from './src/pathorder.js';
+import { resamplePath } from './src/resample.js';
+import { computeDFT, computeEpicycles } from './src/dft.js';
+import { encodeCoefficients, decodeCoefficients } from './src/codec.js';
+
 // ============================================================
 // Canvas setup
 // ============================================================
@@ -512,223 +518,18 @@ function extractEdgePoints(img) {
   const h = Math.round(img.height * scale);
 
   const oc = new OffscreenCanvas(w, h);
-  const octx = oc.getContext('2d');
+  const octx = oc.getContext("2d");
   octx.drawImage(img, 0, 0, w, h);
-  const imageData = octx.getImageData(0, 0, w, h);
-  const data = imageData.data;
+  const gray = grayFromImageData(octx.getImageData(0, 0, w, h).data);
 
-  // Grayscale
-  const gray = new Float32Array(w * h);
-  for (let i = 0; i < w * h; i++) {
-    gray[i] = 0.299 * data[i*4] + 0.587 * data[i*4+1] + 0.114 * data[i*4+2];
-  }
+  // Canny edge detection -> unordered contours -> ordered closed path.
+  // (Edge detection, contour tracing, merging and path ordering all live in
+  // the imported src/ modules; this function only handles DOM image input +
+  // centering/scaling to screen coordinates.)
+  const edge = cannyEdgeMap(gray, w, h);
+  const path = orderContours(mergeContours(traceContours(edge, w, h)));
 
-  // Gaussian blur 5x5 (sigma ~1.4)
-  const blurred = new Float32Array(w * h);
-  const k5 = [2,4,5,4,2, 4,9,12,9,4, 5,12,15,12,5, 4,9,12,9,4, 2,4,5,4,2];
-  for (let y = 2; y < h-2; y++) {
-    for (let x = 2; x < w-2; x++) {
-      let sum = 0;
-      for (let ky = -2; ky <= 2; ky++) {
-        for (let kx = -2; kx <= 2; kx++) {
-          sum += gray[(y+ky)*w + (x+kx)] * k5[(ky+2)*5 + (kx+2)];
-        }
-      }
-      blurred[y*w+x] = sum / 159;
-    }
-  }
-
-  // Sobel gradients
-  const gx = new Float32Array(w * h);
-  const gy = new Float32Array(w * h);
-  const mag = new Float32Array(w * h);
-  const dir = new Float32Array(w * h);
-  for (let y = 1; y < h-1; y++) {
-    for (let x = 1; x < w-1; x++) {
-      const idx = y*w+x;
-      gx[idx] = -blurred[(y-1)*w+x-1] + blurred[(y-1)*w+x+1]
-               -2*blurred[y*w+x-1] + 2*blurred[y*w+x+1]
-               -blurred[(y+1)*w+x-1] + blurred[(y+1)*w+x+1];
-      gy[idx] = -blurred[(y-1)*w+x-1] -2*blurred[(y-1)*w+x]  -blurred[(y-1)*w+x+1]
-               +blurred[(y+1)*w+x-1] +2*blurred[(y+1)*w+x]  +blurred[(y+1)*w+x+1];
-      mag[idx] = Math.sqrt(gx[idx]*gx[idx] + gy[idx]*gy[idx]);
-      dir[idx] = Math.atan2(gy[idx], gx[idx]);
-    }
-  }
-
-  // Non-maximum suppression
-  const nms = new Float32Array(w * h);
-  for (let y = 1; y < h-1; y++) {
-    for (let x = 1; x < w-1; x++) {
-      const idx = y*w+x;
-      let angle = dir[idx] * 180 / Math.PI;
-      if (angle < 0) angle += 180;
-      let n1 = 0, n2 = 0;
-      if (angle < 22.5 || angle >= 157.5) { n1 = mag[y*w+x+1]; n2 = mag[y*w+x-1]; }
-      else if (angle < 67.5) { n1 = mag[(y-1)*w+x+1]; n2 = mag[(y+1)*w+x-1]; }
-      else if (angle < 112.5) { n1 = mag[(y-1)*w+x]; n2 = mag[(y+1)*w+x]; }
-      else { n1 = mag[(y-1)*w+x-1]; n2 = mag[(y+1)*w+x+1]; }
-      nms[idx] = (mag[idx] >= n1 && mag[idx] >= n2) ? mag[idx] : 0;
-    }
-  }
-
-  // Double threshold + hysteresis
-  // Percentile-based thresholds for consistent results across image types
-  const nonZeroMags = [];
-  for (let i = 0; i < nms.length; i++) if (nms[i] > 0) nonZeroMags.push(nms[i]);
-  nonZeroMags.sort((a, b) => a - b);
-  const highT = nonZeroMags.length > 0 ? nonZeroMags[Math.floor(nonZeroMags.length * 0.80)] : 1;
-  const lowT = highT * 0.4;
-
-  const edge = new Uint8Array(w * h);
-  // Strong edges
-  for (let i = 0; i < w*h; i++) {
-    if (nms[i] >= highT) edge[i] = 2;
-    else if (nms[i] >= lowT) edge[i] = 1;
-  }
-  // Hysteresis: promote weak edges connected to strong
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (let y = 1; y < h-1; y++) {
-      for (let x = 1; x < w-1; x++) {
-        if (edge[y*w+x] !== 1) continue;
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            if (edge[(y+dy)*w+x+dx] === 2) {
-              edge[y*w+x] = 2;
-              changed = true;
-              dy = 2; break;
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // Trace contours (follow connected edge pixels via 8-connectivity)
-  const visited = new Uint8Array(w * h);
-  const contours = [];
-  const dx8 = [-1, 0, 1, 1, 1, 0, -1, -1];
-  const dy8 = [-1, -1, -1, 0, 1, 1, 1, 0];
-
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      if (edge[y*w+x] !== 2 || visited[y*w+x]) continue;
-      const contour = [];
-      let cx2 = x, cy2 = y;
-      while (true) {
-        visited[cy2 * w + cx2] = 1;
-        contour.push({ x: cx2, y: cy2 });
-        let found = false;
-        for (let d = 0; d < 8; d++) {
-          const nx = cx2 + dx8[d], ny = cy2 + dy8[d];
-          if (nx >= 0 && nx < w && ny >= 0 && ny < h &&
-              edge[ny*w+nx] === 2 && !visited[ny*w+nx]) {
-            cx2 = nx; cy2 = ny; found = true; break;
-          }
-        }
-        if (!found) break;
-      }
-      if (contour.length >= 2) contours.push(contour);
-    }
-  }
-
-  // Merge nearby contour endpoints
-  const MERGE_R2 = 36; // 6px radius
-  let merged = contours.map(c => c.slice());
-  let didMerge = true;
-  while (didMerge) {
-    didMerge = false;
-    for (let i = 0; i < merged.length; i++) {
-      if (!merged[i]) continue;
-      const ci = merged[i];
-      for (let j = i + 1; j < merged.length; j++) {
-        if (!merged[j]) continue;
-        const cj = merged[j];
-        const pairs = [
-          [ci[ci.length-1], cj[0], () => ci.concat(cj)],
-          [ci[ci.length-1], cj[cj.length-1], () => ci.concat(cj.slice().reverse())],
-          [ci[0], cj[cj.length-1], () => cj.concat(ci)],
-          [ci[0], cj[0], () => cj.slice().reverse().concat(ci)],
-        ];
-        for (const [a, b, merge] of pairs) {
-          if (dist2(a, b) <= MERGE_R2) {
-            merged[i] = merge(); merged[j] = null; didMerge = true; break;
-          }
-        }
-        if (!merged[j]) break;
-      }
-    }
-    merged = merged.filter(Boolean);
-  }
-
-  // Filter short contours and resample
-  let sigContours = merged.filter(c => c.length >= 8);
-  sigContours = sigContours.map(c => {
-    if (c.length <= 2) return c;
-    const result = [c[0]];
-    let acc = 0;
-    for (let i = 1; i < c.length; i++) {
-      acc += Math.sqrt(dist2(c[i], c[i-1]));
-      if (acc >= 2) { result.push(c[i]); acc = 0; }
-    }
-    if (result[result.length-1] !== c[c.length-1]) result.push(c[c.length-1]);
-    return result;
-  });
-
-  // Order contours: greedy nearest endpoint, start with longest
-  const used2 = new Uint8Array(sigContours.length);
-  const orderedContours = [];
-  let startIdx = 0;
-  for (let i = 1; i < sigContours.length; i++)
-    if (sigContours[i].length > sigContours[startIdx].length) startIdx = i;
-  used2[startIdx] = 1;
-  orderedContours.push(sigContours[startIdx]);
-
-  for (let i = 1; i < sigContours.length; i++) {
-    const tipC = orderedContours[orderedContours.length-1];
-    const tip = tipC[tipC.length-1];
-    let bestD = Infinity, bestJ = -1, bestFlip = false;
-    for (let j = 0; j < sigContours.length; j++) {
-      if (used2[j]) continue;
-      const c = sigContours[j];
-      const d1 = dist2(tip, c[0]);
-      const d2 = dist2(tip, c[c.length-1]);
-      if (d1 < bestD) { bestD = d1; bestJ = j; bestFlip = false; }
-      if (d2 < bestD) { bestD = d2; bestJ = j; bestFlip = true; }
-    }
-    used2[bestJ] = 1;
-    orderedContours.push(bestFlip ? sigContours[bestJ].slice().reverse() : sigContours[bestJ]);
-  }
-
-  // 2-opt on contour ordering to minimize connection distances
-  for (let pass = 0; pass < 5; pass++) {
-    let improved = false;
-    for (let i = 0; i < orderedContours.length - 1; i++) {
-      for (let j = i + 2; j < orderedContours.length; j++) {
-        const oc = orderedContours;
-        const oldCost = Math.sqrt(dist2(oc[i][oc[i].length-1], oc[i+1][0]))
-          + (j < oc.length-1 ? Math.sqrt(dist2(oc[j][oc[j].length-1], oc[j+1][0])) : 0);
-        const newCost = Math.sqrt(dist2(oc[i][oc[i].length-1], oc[j][oc[j].length-1]))
-          + (j < oc.length-1 ? Math.sqrt(dist2(oc[i+1][0], oc[j+1][0])) : 0);
-        if (newCost < oldCost - 0.5) {
-          const seg = oc.splice(i+1, j-i);
-          seg.reverse();
-          for (let k = 0; k < seg.length; k++) seg[k] = seg[k].slice().reverse();
-          oc.splice(i+1, 0, ...seg);
-          improved = true;
-        }
-      }
-    }
-    if (!improved) break;
-  }
-
-  // Flatten to single path
-  const finalPath = [];
-  for (const c of orderedContours) for (const p of c) finalPath.push(p);
-
-  if (finalPath.length === 0) return [];
+  if (path.length === 0) return [];
 
   // Center and scale to screen
   const cx = window.innerWidth / 2;
@@ -737,98 +538,10 @@ function extractEdgePoints(img) {
   const ox = cx - (w * drawScale) / 2;
   const oy = cy - (h * drawScale) / 2;
 
-  return finalPath.map(p => ({
+  return path.map(p => ({
     x: ox + p.x * drawScale,
     y: oy + p.y * drawScale
   }));
-}
-
-function dist2(a, b) {
-  const dx = a.x - b.x, dy = a.y - b.y;
-  return dx * dx + dy * dy;
-}
-
-// ============================================================
-// Path resampling
-// ============================================================
-function resamplePath(points, n) {
-  if (points.length < 2) return points;
-
-  // Compute cumulative arc length
-  const lens = [0];
-  for (let i = 1; i < points.length; i++) {
-    const dx = points[i].x - points[i-1].x;
-    const dy = points[i].y - points[i-1].y;
-    lens.push(lens[i-1] + Math.sqrt(dx*dx + dy*dy));
-  }
-  const totalLen = lens[lens.length - 1];
-  if (totalLen === 0) return points.slice(0, n);
-
-  // Close the path: add distance from last to first
-  const closeDx = points[0].x - points[points.length-1].x;
-  const closeDy = points[0].y - points[points.length-1].y;
-  const closeDist = Math.sqrt(closeDx*closeDx + closeDy*closeDy);
-  const totalClosed = totalLen + closeDist;
-
-  const result = [];
-  for (let i = 0; i < n; i++) {
-    const target = (i / n) * totalClosed;
-
-    if (target <= totalLen) {
-      // Interpolate along the original path
-      let j = 1;
-      while (j < lens.length - 1 && lens[j] < target) j++;
-      const seg = lens[j] - lens[j-1];
-      const t = seg > 0 ? (target - lens[j-1]) / seg : 0;
-      result.push({
-        x: points[j-1].x + t * (points[j].x - points[j-1].x),
-        y: points[j-1].y + t * (points[j].y - points[j-1].y)
-      });
-    } else {
-      // Interpolate closing segment
-      const t = (target - totalLen) / closeDist;
-      result.push({
-        x: points[points.length-1].x + t * closeDx,
-        y: points[points.length-1].y + t * closeDy
-      });
-    }
-  }
-  return result;
-}
-
-// ============================================================
-// DFT
-// ============================================================
-function computeDFT(points) {
-  const N = points.length;
-  const result = [];
-  // Center the path
-  let cx = 0, cy = 0;
-  for (const p of points) { cx += p.x; cy += p.y; }
-  cx /= N; cy /= N;
-
-  for (let k = 0; k < N; k++) {
-    let re = 0, im = 0;
-    for (let n = 0; n < N; n++) {
-      const angle = (2 * Math.PI * k * n) / N;
-      re += (points[n].x - cx) * Math.cos(angle) + (points[n].y - cy) * Math.sin(angle);
-      im += (points[n].y - cy) * Math.cos(angle) - (points[n].x - cx) * Math.sin(angle);
-    }
-    re /= N;
-    im /= N;
-    const amp = Math.sqrt(re*re + im*im);
-    const phase = Math.atan2(im, re);
-    // Map frequency: 0, 1, -1, 2, -2, ...
-    let freq;
-    if (k === 0) freq = 0;
-    else if (k <= N/2) freq = k;
-    else freq = k - N;
-    result.push({ freq, amp, phase, re, im });
-  }
-
-  // Sort by amplitude descending
-  result.sort((a, b) => b.amp - a.amp);
-  return result;
 }
 
 let rawCoefficients = [];
@@ -837,27 +550,7 @@ let dftCenterX = 0, dftCenterY = 0; // centroid subtracted by DFT
 // ============================================================
 // Epicycle computation at time t
 // ============================================================
-function computeEpicycles(t, n) {
-  const useN = Math.min(n, coefficients.length);
-  const circles = [];
-  let x = 0, y = 0;
-  const cx = dftCenterX, cy = dftCenterY;
-
-  for (let i = 0; i < useN; i++) {
-    const c = coefficients[i];
-    const angle = 2 * Math.PI * c.freq * t + c.phase;
-    const px = x, py = y;
-    x += c.amp * Math.cos(angle);
-    y += c.amp * Math.sin(angle);
-    circles.push({
-      cx: px + cx, cy: py + cy,
-      r: c.amp,
-      x: x + cx, y: y + cy
-    });
-  }
-
-  return { circles, tipX: x + cx, tipY: y + cy };
-}
+// computeEpicycles is imported from ./src/dft.js
 
 // ============================================================
 // Render loop
@@ -892,13 +585,13 @@ function render(timestamp) {
       for (let s = 0; s < stepsPerFrame; s++) {
         animTime += step;
         if (animTime >= 1) animTime -= 1;
-        const tip = computeEpicycles(animTime, numCircles);
+        const tip = computeEpicycles(coefficients, animTime, numCircles, dftCenterX, dftCenterY);
         trail.push({ x: tip.tipX, y: tip.tipY });
         if (trail.length > MAX_TRAIL) trail.shift();
       }
     }
 
-    const { circles, tipX, tipY } = computeEpicycles(animTime, numCircles);
+    const { circles, tipX, tipY } = computeEpicycles(coefficients, animTime, numCircles, dftCenterX, dftCenterY);
 
     // Apply zoom transform (zoom around screen center)
     ctx.save();
@@ -1029,106 +722,12 @@ function render(timestamp) {
 
 requestAnimationFrame(render);
 
+// URL encode/decode
 // ============================================================
-// URL hash: encode/decode coefficients
-// ============================================================
+// encodeCoefficients / decodeCoefficients are imported from ./src/codec.js
+// (same binary packing the page always used: zigzag-varint freq, float16 amp,
+// uint16 phase, pako deflate, base64url).
 
-// Binary encoding: for each coefficient, pack freq (zigzag varint),
-// amplitude (float16, 2 bytes), phase (uint16 mapped to [0, 2pi), 2 bytes)
-// Then pako deflate and base64url encode.
-
-function zigzagEncode(n) { return (n << 1) ^ (n >> 31); }
-function zigzagDecode(n) { return (n >>> 1) ^ -(n & 1); }
-
-function writeVarint(bytes, val) {
-  val = val >>> 0;
-  while (val > 0x7f) { bytes.push((val & 0x7f) | 0x80); val >>>= 7; }
-  bytes.push(val & 0x7f);
-}
-
-function readVarint(bytes, offset) {
-  let val = 0, shift = 0, b;
-  do {
-    b = bytes[offset.pos++];
-    val |= (b & 0x7f) << shift;
-    shift += 7;
-  } while (b & 0x80);
-  return val;
-}
-
-// Float16 encode/decode (IEEE 754 half precision)
-function toFloat16(val) {
-  const buf = new ArrayBuffer(4);
-  new Float32Array(buf)[0] = val;
-  const f32 = new Uint32Array(buf)[0];
-  const sign = (f32 >> 16) & 0x8000;
-  const exp = ((f32 >> 23) & 0xff) - 127 + 15;
-  const frac = (f32 >> 13) & 0x3ff;
-  if (exp <= 0) return sign; // underflow to zero
-  if (exp >= 31) return sign | 0x7c00; // overflow to inf
-  return sign | (exp << 10) | frac;
-}
-
-function fromFloat16(h) {
-  const sign = (h & 0x8000) >> 15;
-  const exp = (h & 0x7c00) >> 10;
-  const frac = h & 0x03ff;
-  if (exp === 0) return (sign ? -1 : 1) * (frac / 1024) * Math.pow(2, -14);
-  if (exp === 31) return frac ? NaN : (sign ? -Infinity : Infinity);
-  return (sign ? -1 : 1) * Math.pow(2, exp - 15) * (1 + frac / 1024);
-}
-
-// Base64url encode/decode
-function base64urlEncode(uint8) {
-  let s = '';
-  for (let i = 0; i < uint8.length; i++) s += String.fromCharCode(uint8[i]);
-  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function base64urlDecode(str) {
-  str = str.replace(/-/g, '+').replace(/_/g, '/');
-  while (str.length % 4) str += '=';
-  const bin = atob(str);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return bytes;
-}
-
-function encodeCoefficients(coeffs) {
-  const bytes = [];
-  for (const c of coeffs) {
-    writeVarint(bytes, zigzagEncode(c.freq));
-    const a16 = toFloat16(c.amp);
-    bytes.push(a16 & 0xff, (a16 >> 8) & 0xff);
-    const p16 = Math.round(((c.phase % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI)) / (2 * Math.PI) * 65535);
-    bytes.push(p16 & 0xff, (p16 >> 8) & 0xff);
-  }
-  const compressed = pako.deflate(new Uint8Array(bytes));
-  return base64urlEncode(compressed);
-}
-
-function decodeCoefficients(str) {
-  const compressed = base64urlDecode(str);
-  const bytes = pako.inflate(compressed);
-  const coeffs = [];
-  const offset = { pos: 0 };
-  while (offset.pos < bytes.length) {
-    const freq = zigzagDecode(readVarint(bytes, offset));
-    if (offset.pos + 4 > bytes.length) break;
-    const a16 = bytes[offset.pos] | (bytes[offset.pos + 1] << 8);
-    offset.pos += 2;
-    const p16 = bytes[offset.pos] | (bytes[offset.pos + 1] << 8);
-    offset.pos += 2;
-    const amp = fromFloat16(a16);
-    const phase = (p16 / 65535) * 2 * Math.PI;
-    coeffs.push({
-      freq, amp, phase,
-      re: amp * Math.cos(phase),
-      im: amp * Math.sin(phase)
-    });
-  }
-  return coeffs;
-}
 
 function loadCoefficients(coeffs) {
   if (coeffs.length === 0) return;
