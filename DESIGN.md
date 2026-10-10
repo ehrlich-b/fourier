@@ -1,143 +1,78 @@
-# Design: fourier.ehrlich.dev
+# Fourier architecture
 
-## Concept
+`index.html` loads `src/app.js` directly. Everything runs in the browser as native
+ES modules, with no bundler or build step. `deploy.sh` copies those static files.
 
-Upload an image (or draw freehand), decompose its outline into Fourier epicycles,
-watch rotating circles trace the shape. Share your coefficients via URL -- recipients
-reconstruct your drawing from just the math.
+## Outlines
 
-## Pipeline
+- `silhouette.js`: alpha-derived or Otsu luminance mask, automatic background
+  inversion plus a manual toggle, largest 8-connected foreground, 4-connected
+  background hole filling, padded marching squares, periodic Gaussian smoothing.
+  The raw boundary repeats its first point; the 1024 arc-length samples omit
+  that duplicate and close periodically. Positive signed area is clockwise in
+  Canvas coordinates. Diagonal saddle cases preserve foreground connectivity.
+- `svgpath.js`: pure parsing and adaptive flattening of absolute/relative
+  M/L/H/V/C/S/Q/T/A/Z. One continuous subpath prevents artificial jump segments;
+  open paths close during arc-length sampling.
+- `presets.js`: original knight, cat and clef paths, plus square, star, heart and
+  infinity. `resample.js` provides uniform arc-length sampling for every input.
+- Line art remains `canny.js` → `pathorder.js` → resampling. It is optional because
+  disconnected image edges need jump segments and may reconstruct poorly.
 
-### 1. Input
+## Series and animation
 
-Three modes:
-- **Image upload**: user provides a photo/drawing
-- **Freehand draw**: draw directly on canvas
-- **URL import**: decode coefficients from `#c=...` hash param (no image needed)
+`realseries.js` uses `fft.js` to calculate each coordinate independently:
+`a0 + Σ(a_k cos(2πkt) + b_k sin(2πkt))`. Each harmonic becomes an arm of radius
+`hypot(a_k,b_k)` and phase `atan2(-b_k,a_k)`. The even-M Nyquist cosine is counted
+once; its sine coefficient is zero. Full real and complex series agree at the
+M target samples. `dft.js` retains the reference DFT and provides the fast FFT
+complex transform used by the app.
 
-### 2. Edge Detection (image mode only)
+Error is **100 × RMS sample distance / target bounding-box diagonal**. Samples
+are paired by contour phase, not nearest-neighbor distance. Parseval computes
+the discarded harmonic energy; the full target series and bounds are retained.
+In real mode N means N harmonics per coordinate (2N arms total). In complex
+mode N means N amplitude-selected complex arms. Those are different budgets.
 
-Grayscale -> Gaussian blur -> Sobel gradients -> non-maximum suppression -> double
-threshold -> hysteresis tracking. Standard Canny, implemented in JS on ImageData pixels.
+`scene.js` normalizes inputs and caches a dense reconstruction whenever N or
+arm order changes. `renderer.js` places the x chain above and the rotated y
+chain left of the silhouette, with dashed projections meeting at the pen.
+It batches circles and arms and reveals cached samples, so rendering needs
+only O(N) trigonometry per frame. A completed lap stays as a warm closed stroke.
+The pure frame composer paints the entire backing store before drawing the
+scene, with text, strokes, dots and glow scaled by frame height. DPR affects
+the screen backing store; layout uses CSS pixels.
 
-Output: binary edge map (array of {x, y} edge pixels).
+`playback.js` runs Fixed N or one lap each at 1,2,3,5,8,10,15,20,30,50,100.
+Ramp stops on the completed N=100 curve. `app.js` handles controls, drawing,
+image loading, zoom, status, and hash changes.
 
-### 3. Path Ordering (the hard part)
+## Sharing and recording
 
-Edge pixels are unordered. We need a single continuous closed path.
+`codec.js` emits `#c=v2.<deflated-base64url>` with full real coefficients, target
+bounds, display mode, N, arm order, playback, speed, glow and circle opacity.
+Both display modes are regenerated from that target. A shared ramp resumes at
+its N. Untagged/v1 float16 complex links and `#h=f:a:p,...` remain readable;
+legacy reconstructions become their inferred target. Malformed links throw
+an error that the app displays without discarding the current drawing.
 
-**Approach: greedy nearest-neighbor with improvements**
+`recording.js` captures a separate **1080 × 1350** canvas at 30 fps and 8 Mbps
+with `captureStream` and `MediaRecorder`. H.264 MP4 is preferred when supported;
+WebM is the fallback, with the download extension and label matching the format.
+The canvas is fully painted before capture starts. A pure frame schedule closes
+one lap at Fixed N or every Ramp N, then holds the final curve for 1.5 seconds.
+Lap lengths round up to whole capture frames; the UI previews that duration.
+Late animation callbacks extend capture instead of skipping closing frames,
+and hiding the tab pauses capture until it is visible again. The last data chunk
+is included, and tracks/object URLs are released. Export keeps its portrait
+layout regardless of screen DPR, viewport, zoom or sidebar.
+The API lifecycle follows the [W3C recording specification](https://www.w3.org/TR/mediastream-recording/)
+and [canvas capture specification](https://www.w3.org/TR/mediacapture-fromelement/).
 
-1. Start from an arbitrary edge pixel
-2. Greedily walk to nearest unvisited neighbor
-3. When stuck (no neighbor within threshold), jump to nearest unvisited pixel (marks a "jump")
-4. After greedy pass, run 2-opt local search to reduce total path length
-5. Optional: Christofides TSP approximation for better results (heavier compute)
+## Validation
 
-The path quality directly affects how many Fourier terms you need -- a smoother, shorter
-path compresses better in frequency domain. This is where iteration count matters.
-
-### 4. Fourier Transform
-
-Given ordered path points z(t) = x(t) + i*y(t) for t in [0, 1]:
-
-**Fast path (FFT):** Resample to power-of-2 points, run FFT, extract coefficients.
-O(n log n). Good enough for most cases.
-
-**Optimization path (the killer feature):**
-
-The FFT gives optimal L2 coefficients for ALL frequencies. But when truncating to N
-circles, just taking top-N-by-amplitude isn't necessarily optimal for visual fidelity.
-
-Iterative refinement loop:
-1. Start with top-N FFT coefficients as initial guess
-2. Render the approximation, compute error vs target path
-3. Gradient descent on {amplitude, phase} for each coefficient
-4. Optionally swap out low-contribution frequencies for untried ones
-5. Repeat for K iterations (user-configurable)
-
-This is a non-convex optimization but the FFT initialization puts us very close to
-optimal. A few hundred iterations of L-BFGS or Adam on ~200 parameters is trivial.
-
-Error metric: sum of minimum distances from each rendered point to nearest target point
-(asymmetric Chamfer distance). This is perceptually better than L2 on matched points.
-
-### 5. Rendering
-
-**Epicycle animation:**
-- Circles sorted by amplitude (largest first) for visual drama
-- Each circle: center at tip of previous, radius = amplitude, rotates at freq * 2pi * t
-- Final tip traces the reconstructed path
-- Trail with configurable fade
-
-**Controls:**
-- Number of circles (slider, 1 to max)
-- Animation speed
-- Trail fade (slider, 0% = no fade full trail, 80% default = faded at 80% back from tip, 100% = instant vanish trace)
-- Play / pause / reset
-- Optimization iterations (slider, 0 = pure FFT, up to ~1000)
-- Show/hide circles, show/hide trail
-- Upload new image / draw mode toggle
-
-**Three views (switchable or side-by-side on wide screens):**
-- Epicycle view: the spinning circles
-- Comparison view: original outline overlaid with reconstruction
-- Spectrum view: bar chart of coefficient amplitudes by frequency
-
-### 6. URL Sharing
-
-Coefficients encode as: `#c=<compressed>`
-
-**Encoding format:**
-```
-For each coefficient (sorted by amplitude descending):
-  - freq: varint (zigzag encoded signed integer)
-  - amplitude: float16 (half precision, 2 bytes)
-  - phase: quantized to 0-65535 mapped to [0, 2pi), 2 bytes
-Total: ~5 bytes per coefficient
-```
-
-200 coefficients = ~1000 bytes raw -> ~600 bytes after pako deflate -> ~800 chars base64url.
-Well within URL length limits (2048 chars safe, 8000+ in modern browsers).
-
-The URL contains ONLY the coefficients. No image data. Recipients see the epicycles
-reconstruct the drawing live -- they never see the original image.
-
-**Compact URL format:** `fourier.ehrlich.dev/#c=<base64url>`
-
-For human-readable mode (small number of circles):
-`fourier.ehrlich.dev/#h=f1:a1:p1,f2:a2:p2,...`
-where f=freq, a=amplitude(2 decimal), p=phase(2 decimal)
-
-### 7. Mobile
-
-- Touch drawing support
-- Pinch-to-zoom on epicycle view
-- Responsive layout (stack views vertically on narrow screens)
-- Larger touch targets for controls
-
-## Performance Budget
-
-- Edge detection: < 2s for 1080p image
-- Path ordering: < 5s (greedy), < 30s (with 2-opt)
-- FFT: < 100ms for 4096 points
-- Optimization: ~10ms per iteration, so 1000 iter = 10s (show progress)
-- Rendering: 60fps with up to 500 circles on Canvas 2D
-- URL decode + render: < 500ms (instant feel for shared links)
-
-## Prior Art & Inspirations
-
-- **Jezzamon's fourier** (jezzamon.com/fourier): gold standard educational Fourier viz.
-  Canvas + Webpack. Amplitude-sorted epicycles. Progressive disclosure pedagogy.
-- **Coding Train** (Shiffman): naive DFT in p5.js, simple but clean. Most clones copy this.
-- **jasonfyw/fourier-series**: React + TS, numerical integration (slow). Clean UI, poor perf.
-- **ruanluyu/FourierCircleDrawing**: analytical Bezier integration -- clever but SVG-only.
-- **FlowVix**: Svelte + Rust/WASM for DFT. Good idea for perf, overkill for our scale.
-- **fourier.me**: ControlNet for edge detection, Christofides for path ordering, Manim render.
-- **bionichaos FourierTra**: three-panel layout, audio synthesis, best UI of the bunch.
-
-**What nobody does that we will:**
-1. Iterative optimization beyond naive FFT truncation
-2. URL-shareable coefficients (compact binary encoding)
-3. Image upload with full edge-detect + path-order pipeline in-browser
-4. Single file, zero dependencies, instant load
+`npm test` runs the old tests plus synthetic raster geometry, SVG commands,
+Parseval, reconstruction agreement, codecs, layout, playback, recorder lifecycle
+and headless UI interactions. `tools/knight-errors.mjs` prints both error budgets.
+Node spies do not measure actual Canvas or encoder performance; the browser
+gate must check 60 fps at N=200 per axis, DPR, mobile layout and exported playback.
