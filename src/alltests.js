@@ -7,3 +7,6 @@ import '../test/test-silhouette.js';
 import '../test/test-svgpath.js';
 import '../test/test-realseries.js';
 import '../test/test-codec-v2.js';
+import '../test/test-scene.js';
+import '../test/test-recording.js';
+import '../test/test-app.js';

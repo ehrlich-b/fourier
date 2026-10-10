@@ -91,3 +91,12 @@ export function complexSeriesError(coefficients, N, diagonal) {
   const squared = coefficients.slice(N).reduce((sum, c) => sum + c.amp ** 2, 0);
   return diagonal ? 100 * Math.sqrt(squared) / diagonal : 0;
 }
+
+export function reconstructComplex(coefficients, t, N = coefficients.length, cx = 0, cy = 0) {
+  let x = cx, y = cy;
+  for (let i = 0; i < Math.min(N, coefficients.length); i++) {
+    const c = coefficients[i], angle = 2 * Math.PI * c.freq * t + c.phase;
+    x += c.amp * Math.cos(angle); y += c.amp * Math.sin(angle);
+  }
+  return { x, y };
+}
