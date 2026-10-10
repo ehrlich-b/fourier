@@ -5,11 +5,19 @@ import { generatePreset } from '../src/presets.js';
 import { computeDFT, computeFFT, computeEpicycles, reconstructComplex } from '../src/dft.js';
 import { rmsErrorPercent } from '../src/realseries.js';
 import { resetPlayback, advancePlayback, RAMP_STEPS } from '../src/playback.js';
-import { fitScene, renderScene } from '../src/renderer.js';
+import { fitScene, renderScene, PALETTE } from '../src/renderer.js';
 
 function canvasSpy() {
-  const calls = [];
-  const ctx = Object.fromEntries(['save', 'restore', 'fillRect', 'translate', 'scale', 'beginPath', 'moveTo', 'lineTo', 'closePath', 'arc', 'stroke', 'fill', 'setLineDash', 'fillText'].map(key => [key, (...args) => { calls.push({ key, args }); }]));
+  const calls = [], stack = [];
+  let scale = 1;
+  const ctx = Object.fromEntries(['save', 'restore', 'setTransform', 'fillRect', 'translate', 'scale', 'beginPath', 'moveTo', 'lineTo', 'closePath', 'arc', 'stroke', 'fill', 'setLineDash', 'fillText'].map(key => [key, (...args) => {
+    calls.push({ key, args, scale, font: ctx.font, lineWidth: ctx.lineWidth, fillStyle: ctx.fillStyle, strokeStyle: ctx.strokeStyle,
+      alpha: ctx.globalAlpha, composite: ctx.globalCompositeOperation, shadowBlur: ctx.shadowBlur });
+    if (key === 'save') stack.push({ scale, properties: Object.fromEntries(Object.entries(ctx).filter(([, value]) => typeof value !== 'function')) });
+    if (key === 'restore') { const saved = stack.pop(); scale = saved.scale; Object.assign(ctx, saved.properties); }
+    if (key === 'setTransform') scale = args[0];
+    if (key === 'scale') scale *= args[0];
+  }]));
   return { ctx, calls };
 }
 test('FFT coefficients and sample RMS errors match the original complex DFT', () => {
@@ -72,6 +80,59 @@ test('renderer uses two batched chains, warm closed strokes and captured N/error
   assert.ok(calls.filter(c => c.key === 'stroke').length <= 7, 'arms and circles are batched');
   assert.equal(calls.filter(c => c.key === 'closePath').length, 2, 'target and full traced curve close');
   assert.ok(calls.some(c => c.key === 'setLineDash' && c.args[0].length === 2));
+});
+test('every portrait frame starts with an opaque full background before any scene drawing', () => {
+  const scene = createScene(generatePreset('knight')), { ctx, calls } = canvasSpy();
+  for (const mode of ['real', 'complex']) for (const N of [1, 10, 100]) {
+    // Simulate a context left with a transform, transparency and compositing.
+    ctx.setTransform(3, 0, 0, 3, 400, 200); ctx.globalAlpha = 0.1; ctx.globalCompositeOperation = 'destination-in'; ctx.shadowBlur = 20;
+    const start = calls.length;
+    renderScene(ctx, 1080, 1350, scene, prepareScene(scene, { mode, N, samples: 64 }), resetPlayback('ramp'));
+    const first = calls.slice(start, start + 3);
+    assert.deepEqual(first.map(c => c.key), ['save', 'setTransform', 'fillRect']);
+    assert.deepEqual(first[1].args, [1, 0, 0, 1, 0, 0]);
+    assert.deepEqual(first[2].args, [0, 0, 1080, 1350]);
+    assert.equal(first[2].fillStyle, PALETTE.background); assert.equal(first[2].alpha, 1);
+    assert.equal(first[2].composite, 'copy'); assert.equal(first[2].shadowBlur, 0);
+  }
+});
+test('portrait typography, lines, dots, dashes and glow scale with frame height', () => {
+  const scene = createScene(generatePreset('knight')), prepared = prepareScene(scene, { N: 10, samples: 64 });
+  const playback = { ...resetPlayback(), completed: true, time: 0.4 };
+  const frames = [[540, 675], [1080, 1350]].map(([width, height]) => {
+    const { ctx, calls } = canvasSpy();
+    renderScene(ctx, width, height, scene, prepared, playback, { spectrum: true, overlay: true });
+    return calls;
+  });
+  const texts = frames.map(calls => calls.filter(c => c.key === 'fillText'));
+  for (let i = 0; i < texts[0].length; i++) {
+    assert.equal(texts[0][i].args[0], texts[1][i].args[0]);
+    const pixels = texts.map(calls => Number(calls[i].font.match(/([\d.]+)px/)[1]) * calls[i].scale);
+    assert.ok(Math.abs(pixels[1] - 2 * pixels[0]) < 1e-9, `${texts[1][i].args[0]} scales with height`);
+    const minimum = texts[1][i].args[0].startsWith('N =') ? 70 : 18;
+    assert.ok(pixels[1] >= minimum, `${texts[1][i].args[0]} is readable at export size`);
+  }
+  for (const key of ['stroke', 'arc', 'setLineDash']) {
+    const items = frames.map(calls => calls.filter(c => c.key === key));
+    assert.equal(items[0].length, items[1].length);
+    for (let i = 0; i < items[0].length; i++) {
+      const sizes = items.map(calls => key === 'stroke' ? calls[i].lineWidth * calls[i].scale :
+        key === 'arc' ? calls[i].args[2] * calls[i].scale : (calls[i].args[0][0] || 0) * calls[i].scale);
+      assert.ok(Math.abs(sizes[1] - 2 * sizes[0]) < 1e-9, `${key} scales with height`);
+    }
+  }
+  const curve = frames[1].find(c => c.key === 'stroke' && c.strokeStyle === PALETTE.curve);
+  assert.ok(curve.lineWidth * curve.scale >= 5, 'the warm contour is bold');
+  const glow = frames.map(calls => calls.find(c => c.key === 'stroke' && c.shadowBlur > 0));
+  assert.equal(glow[1].shadowBlur, 2 * glow[0].shadowBlur);
+});
+test('screen DPR fills the backing store while keeping layout in logical pixels', () => {
+  const scene = createScene(generatePreset('cat')), prepared = prepareScene(scene, { samples: 64 });
+  const { ctx, calls } = canvasSpy();
+  const result = renderScene(ctx, 390, 750, scene, prepared, resetPlayback(), { pixelRatio: 2 });
+  assert.deepEqual(calls.find(c => c.key === 'fillRect').args, [0, 0, 780, 1500]);
+  assert.deepEqual(calls.filter(c => c.key === 'setTransform')[1].args, [2, 0, 0, 2, 0, 0]);
+  assert.deepEqual(result.layout, fitScene(scene, prepared, 390, 750));
 });
 test('restoring a real target or a legacy scene preserves its reconstruction', () => {
   const scene = createScene(generatePreset('cat', 128), 128), restored = sceneFromSeries(scene.series);

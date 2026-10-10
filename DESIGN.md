@@ -39,7 +39,9 @@ arm order changes. `renderer.js` places the x chain above and the rotated y
 chain left of the silhouette, with dashed projections meeting at the pen.
 It batches circles and arms and reveals cached samples, so rendering needs
 only O(N) trigonometry per frame. A completed lap stays as a warm closed stroke.
-DPR affects the screen backing store; layout uses CSS pixels.
+The pure frame composer paints the entire backing store before drawing the
+scene, with text, strokes, dots and glow scaled by frame height. DPR affects
+the screen backing store; layout uses CSS pixels.
 
 `playback.js` runs Fixed N or one lap each at 1,2,3,5,8,10,15,20,30,50,100.
 Ramp stops on the completed N=100 curve. `app.js` handles controls, drawing,
@@ -54,11 +56,16 @@ its N. Untagged/v1 float16 complex links and `#h=f:a:p,...` remain readable;
 legacy reconstructions become their inferred target. Malformed links throw
 an error that the app displays without discarding the current drawing.
 
-`recording.js` captures a separate **1080 × 1350** canvas at 60 fps with
-`captureStream` and a supported WebM `MediaRecorder`. Fixed records one lap;
-Ramp records all steps. The final curve is held briefly before stopping, the
-last data chunk is included, and tracks/object URLs are released. Export keeps
-its portrait layout regardless of screen DPR, viewport, zoom or sidebar.
+`recording.js` captures a separate **1080 × 1350** canvas at 30 fps and 8 Mbps
+with `captureStream` and `MediaRecorder`. H.264 MP4 is preferred when supported;
+WebM is the fallback, with the download extension and label matching the format.
+The canvas is fully painted before capture starts. A pure frame schedule closes
+one lap at Fixed N or every Ramp N, then holds the final curve for 1.5 seconds.
+Lap lengths round up to whole capture frames; the UI previews that duration.
+Late animation callbacks extend capture instead of skipping closing frames,
+and hiding the tab pauses capture until it is visible again. The last data chunk
+is included, and tracks/object URLs are released. Export keeps its portrait
+layout regardless of screen DPR, viewport, zoom or sidebar.
 The API lifecycle follows the [W3C recording specification](https://www.w3.org/TR/mediastream-recording/)
 and [canvas capture specification](https://www.w3.org/TR/mediacapture-fromelement/).
 

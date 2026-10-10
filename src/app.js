@@ -8,7 +8,7 @@ import { createScene, sceneFromSeries, sceneFromLegacy, prepareScene } from './s
 import { resetPlayback, advancePlayback } from './playback.js';
 import { renderScene, PALETTE } from './renderer.js';
 import { encodeScene, decodeScene, decodeHumanCoefficients } from './codec.js';
-import { createPortraitRecording, PORTRAIT_SIZE } from './recording.js';
+import { createPortraitRecording, createRecordingSchedule, recordingFrame, recordingFormat, RECORDING_FPS, PORTRAIT_SIZE } from './recording.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('mainCanvas'), ctx = canvas.getContext('2d'), stage = $('stage');
@@ -16,7 +16,8 @@ const settings = { mode: 'real', playback: 'fixed', order: 'frequency', N: 10, s
 let scene = null, prepared = null, playback = null, playing = true, dirty = true;
 let width = 1, height = 1, lastTime = null, zoom = 1, drawing = false, pointer = null, points = [];
 let imagePixels = null, inputGeneration = 0, recording = null, recordingContext = null, downloadURL = null;
-let statusTimer = null, pinchDistance = 0, recordingFinishAt = null, recordingStopping = false;
+let statusTimer = null, pinchDistance = 0, recordingStopping = false, outlineName = 'knight';
+let recordingSchedule = null, recordingFrameIndex = -1, recordingElapsed = 0;
 
 function status(message = '', error = false, duration = 6000) {
   clearTimeout(statusTimer); $('status').textContent = message; $('status').classList.toggle('error', error);
@@ -46,7 +47,10 @@ function syncUI() {
   $('btnPlay').textContent = playing ? 'Pause' : 'Play'; $('btnPlay').disabled = drawing;
   $('btnReset').disabled = drawing || Boolean(recording);
   $('btnPlay').disabled = drawing || Boolean(recording); $('btnCopyLink').disabled = drawing || Boolean(recording);
-  $('btnRecord').disabled = drawing;
+  $('btnRecord').disabled = drawing || recordingStopping;
+  const schedule = recordingSchedule || createRecordingSchedule(playback, settings.speed);
+  const format = recording?.format || recordingFormat();
+  $('recordingNote').textContent = `1080 × 1350 ${format?.label || 'video'} · about ${schedule.duration.toFixed(1)} s (${schedule.steps.length} ${schedule.steps.length === 1 ? 'lap' : 'laps'} + 1.5 s hold). Keep this tab visible.`;
   $('btnOverlay').classList.toggle('active', settings.overlay); $('btnOverlay').setAttribute('aria-pressed', settings.overlay);
   $('btnSpectrum').classList.toggle('active', settings.spectrum); $('btnSpectrum').setAttribute('aria-pressed', settings.spectrum);
   canvas.setAttribute('aria-label', `${settings.mode === 'real' ? 'Two Fourier chains' : 'A complex Fourier chain'} tracing an outline with N = ${playback.N}, error ${prepared.error.toFixed(2)} percent`);
@@ -59,9 +63,9 @@ function restart() {
   settings.N = Math.min(settings.N, maxN());
   playback = resetPlayback(settings.playback, settings.N, maxN()); playing = true; lastTime = null; prepare();
 }
-function setTarget(input, name = 'Outline ready') {
+function setTarget(input, name = 'Outline ready', slug = 'outline') {
   const next = createScene(input);
-  scene = next; drawing = false; pointer = null; points = []; zoom = 1;
+  scene = next; outlineName = slug; drawing = false; pointer = null; points = []; zoom = 1;
   $('prompt').classList.add('hidden'); $('btnDraw').classList.remove('active');
   restart(); status(name);
 }
@@ -70,28 +74,33 @@ function clearDownload() {
   downloadURL = null; $('downloadLink').classList.add('hidden'); $('downloadLink').removeAttribute('href');
 }
 function finishRecordingUI() {
-  recording = null; recordingContext = null; recordingFinishAt = null; recordingStopping = false; $('settings').disabled = false;
+  recording = null; recordingContext = null; recordingSchedule = null; recordingStopping = false; $('settings').disabled = false;
   $('btnRecord').textContent = 'Record portrait'; $('btnRecord').classList.remove('active'); syncUI();
 }
 function stopRecording() { if (recording && !recordingStopping) { recordingStopping = true; $('btnRecord').textContent = 'Saving…'; $('btnRecord').disabled = true; recording.stop(); } }
 function startRecording() {
   try {
-    clearDownload(); restart(); recordingFinishAt = null; recordingStopping = false;
+    clearDownload(); restart(); recordingStopping = false;
+    recordingSchedule = createRecordingSchedule(playback, settings.speed); recordingFrameIndex = -1; recordingElapsed = 0;
+    const filename = `fourier-${outlineName}-${settings.playback === 'ramp' ? 'ramp' : `N${playback.N}`}`;
     const exportCanvas = document.createElement('canvas');
     recording = createPortraitRecording(exportCanvas, {
-      onComplete(blob) {
+      paintInitialFrame(canvas) {
+        recordingContext = canvas.getContext('2d', { alpha: false });
+        renderScene(recordingContext, PORTRAIT_SIZE.width, PORTRAIT_SIZE.height, scene, prepared, playback, { ...settings, zoom: 1, spectrum: false });
+      },
+      onComplete(blob, format) {
         downloadURL = URL.createObjectURL(blob);
         $('downloadLink').href = downloadURL; $('downloadLink').classList.remove('hidden');
-        $('downloadLink').download = `fourier-${settings.mode}-N${playback.N}.webm`;
-        finishRecordingUI(); $('downloadLink').click(); status('Portrait saved · 1080 × 1350 WebM');
+        $('downloadLink').download = `${filename}.${format.extension}`;
+        $('downloadLink').textContent = `Download ${format.label}`;
+        finishRecordingUI(); $('downloadLink').click(); status(`Portrait saved · 1080 × 1350 ${format.label}`);
       },
       onError(error) { finishRecordingUI(); status(error.message, true, 0); }
     });
-    recordingContext = exportCanvas.getContext('2d');
-    renderScene(recordingContext, PORTRAIT_SIZE.width, PORTRAIT_SIZE.height, scene, prepared, playback, { ...settings, zoom: 1, spectrum: false });
     $('settings').disabled = true; syncUI();
     $('btnRecord').textContent = 'Stop & save'; $('btnRecord').classList.add('active');
-    status(settings.playback === 'ramp' ? 'Recording all ramp steps; stops after N = 100' : 'Recording one full lap', false, 0);
+    status(`Recording ${recordingSchedule.steps.length} ${recordingSchedule.steps.length === 1 ? 'lap' : 'laps'} · about ${recordingSchedule.duration.toFixed(1)} s including final hold`, false, 0);
   } catch (error) { finishRecordingUI(); status(error.message, true, 0); }
 }
 
@@ -102,7 +111,7 @@ $('btnControls').addEventListener('click', () => {
 if (window.matchMedia('(max-width:700px)').matches) { $('app').classList.add('collapsed'); $('btnControls').textContent = 'Controls'; $('btnControls').setAttribute('aria-expanded', 'false'); }
 $('presetSelect').addEventListener('change', event => {
   inputGeneration++; imagePixels = null;
-  setTarget(generatePreset(event.target.value), `${event.target.selectedOptions[0].textContent} · 1024 contour samples`);
+  setTarget(generatePreset(event.target.value), `${event.target.selectedOptions[0].textContent} · 1024 contour samples`, event.target.value);
 });
 $('seriesMode').addEventListener('change', event => { settings.mode = event.target.value; restart(); });
 $('playbackMode').addEventListener('change', event => { settings.playback = event.target.value; restart(); });
@@ -226,6 +235,7 @@ function loadHash() {
       scene = sceneFromLegacy(next.coefficients); settings.mode = 'complex'; settings.playback = 'fixed'; settings.N = Math.min(2000, next.coefficients.length); restart();
     }
     inputGeneration++; imagePixels = null; drawing = false; zoom = 1; $('prompt').classList.add('hidden'); $('btnDraw').classList.remove('active');
+    outlineName = 'outline';
     syncUI(); status(next.version === 1 ? 'Legacy drawing loaded · target inferred from shared arms' : 'Shared drawing loaded');
     return true;
   } catch (error) { status(error.message, true, 0); return false; }
@@ -234,20 +244,26 @@ window.addEventListener('hashchange', loadHash);
 
 function frame(timestamp) {
   const seconds = lastTime === null ? 0 : Math.min(0.1, (timestamp - lastTime) / 1000); lastTime = timestamp;
-  if (!drawing && playing) {
+  if (!drawing && playing && !recording) {
     const previousN = playback.N;
     playback = advancePlayback(playback, seconds, settings.speed);
     if (playback.N !== previousN) prepare();
     if (playback.finished) { playing = false; syncUI(); }
     dirty = true;
   }
-  if (recording && !recordingStopping) {
-    if (recordingFinishAt === null && (playback.finished || settings.playback === 'fixed' && playback.laps >= 1)) {
-      // Leave the completed drawing on the capture canvas through several
-      // paints before stop(), so the final closed lap reaches the encoder.
-      playing = false; playback.time = 1; recordingFinishAt = timestamp + 350; syncUI();
+  if (recording && !recordingStopping && !document.hidden) {
+    const interval = 1 / RECORDING_FPS;
+    recordingElapsed += seconds;
+    if (recordingElapsed + 1e-9 >= interval) {
+      // Paint one scheduled frame per callback. Never skip a lap's closing
+      // frame when callbacks are late or the tab has been hidden.
+      recordingElapsed = Math.max(0, Math.min(interval, recordingElapsed - interval));
+      const previousN = playback.N;
+      playback = recordingFrame(recordingSchedule, ++recordingFrameIndex);
+      if (playback.N !== previousN) prepare();
+      if (playback.finished) playing = false;
+      dirty = true;
     }
-    dirty = true;
   }
   if (dirty) {
     if (drawing) {
@@ -257,10 +273,10 @@ function frame(timestamp) {
         ctx.strokeStyle = PALETTE.curve; ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.stroke();
       }
     } else {
-      renderScene(ctx, width, height, scene, prepared, playback, { ...settings, zoom });
+      renderScene(ctx, width, height, scene, prepared, playback, { ...settings, zoom, pixelRatio: window.devicePixelRatio || 1 });
       if (recording && recordingContext) {
         renderScene(recordingContext, PORTRAIT_SIZE.width, PORTRAIT_SIZE.height, scene, prepared, playback, { ...settings, zoom: 1, spectrum: false });
-        if (recordingFinishAt !== null && timestamp >= recordingFinishAt) stopRecording();
+        if (playback.done) stopRecording();
       }
     }
     dirty = false;
@@ -270,4 +286,10 @@ function frame(timestamp) {
 scene = createScene(generatePreset('knight')); restart(); resize();
 loadHash();
 requestAnimationFrame(frame);
+document.addEventListener('visibilitychange', () => {
+  lastTime = null;
+  if (!recording || recordingStopping) return;
+  if (document.hidden && recording.recorder.state === 'recording') recording.recorder.pause();
+  else if (!document.hidden && recording.recorder.state === 'paused') recording.recorder.resume();
+});
 window.addEventListener('pagehide', () => { clearTimeout(statusTimer); inputGeneration++; if (recording) recording.cancel(); if (downloadURL) URL.revokeObjectURL(downloadURL); });

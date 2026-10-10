@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import zlib from 'node:zlib';
 import { setCompressor } from '../src/codec.js';
+import { RAMP_STEPS } from '../src/playback.js';
 
 // Headless DOM wiring check only; the coordinator owns real browser checks.
 // It exercises actual event handlers, Canvas commands and URL loading.
@@ -30,16 +31,18 @@ test('app boots, switches inputs and modes, ramps, shares, and reports bad links
   for (const match of html.matchAll(/id="([^"]+)"/g)) elements.set(match[1], new Element(match[1]));
   const get = id => { const element = elements.get(id); assert.ok(element, `HTML contains ${id}`); return element; };
   const old = new Map(['document', 'window', 'ResizeObserver', 'requestAnimationFrame', 'location', 'navigator', 'MediaRecorder'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
-  let copied = '';
+  let copied = '', mp4Supported = false;
   const recorders = [];
   class FakeRecorder {
-    static isTypeSupported(type) { return type === 'video/webm;codecs=vp8'; }
-    constructor(stream, options) { this.stream = stream; this.mimeType = options.mimeType; this.state = 'inactive'; recorders.push(this); }
+    static isTypeSupported(type) { return type === 'video/webm;codecs=vp8' || mp4Supported && type === 'video/mp4;codecs=avc1'; }
+    constructor(stream, options) { this.stream = stream; this.options = options; this.mimeType = options.mimeType; this.state = 'inactive'; recorders.push(this); }
     start() { this.state = 'recording'; }
+    pause() { this.state = 'paused'; }
+    resume() { this.state = 'recording'; }
     stop() { this.state = 'inactive'; this.ondataavailable({ data: new Blob(['frame']) }); this.onstop(); }
   }
   const globals = {
-    document: { getElementById: get, createElement: () => new Element('generated'), addEventListener: (type, fn) => listeners.set(type, fn) },
+    document: { hidden: false, getElementById: get, createElement: () => new Element('generated'), addEventListener: (type, fn) => listeners.set(type, fn) },
     window: { devicePixelRatio: 2, matchMedia: () => ({ matches: false }), addEventListener: (type, fn) => listeners.set(type, fn) },
     ResizeObserver: class { observe() {} }, requestAnimationFrame: callback => callbacks.push(callback),
     MediaRecorder: FakeRecorder, location: { hash: '', origin: 'https://example.test', pathname: '/' }, navigator: { clipboard: { writeText: async value => { copied = value; } } }
@@ -53,6 +56,7 @@ test('app boots, switches inputs and modes, ramps, shares, and reports bad links
     assert.ok(calls.some(c => c[0] === 'fillText' && c[1] === 'N = 10'));
     assert.equal(get('circleVal').textContent, 10); assert.equal(get('mainCanvas').width, 1800);
     assert.ok(get('metric').title.includes('bounding-box diagonal'));
+    assert.ok(get('recordingNote').textContent.includes('6.5 s (1 lap + 1.5 s hold)'), 'duration is visible before recording');
     get('seriesMode').value = 'complex'; get('seriesMode').dispatch('change'); tick(16);
     assert.equal(get('countLabel').textContent, 'Arms'); assert.equal(get('armOrder').disabled, true);
     get('seriesMode').value = 'real'; get('seriesMode').dispatch('change');
@@ -75,16 +79,56 @@ test('app boots, switches inputs and modes, ramps, shares, and reports bad links
     get('mainCanvas').dispatch('pointerup', { pointerId: 1 }); tick(5200);
     assert.equal(get('btnRecord').disabled, false); assert.ok(get('status').textContent.startsWith('Your outline'));
     get('playbackMode').value = 'fixed'; get('playbackMode').dispatch('change');
+    const fixedN = get('circleVal').textContent;
     get('btnRecord').dispatch('click');
     assert.equal(get('settings').disabled, true); assert.equal(get('btnPlay').disabled, true);
-    const recorder = recorders.at(-1); tick(6000);
-    for (let i = 1; i <= 51; i++) tick(6000 + i * 100);
+    const recorder = recorders.at(-1);
+    let timestamp = 6000;
+    tick(timestamp);
+    const captureTick = (interval = 1000 / 60) => { calls.length = 0; tick(timestamp += interval); };
+    for (let i = 0; i < 300; i++) captureTick();
     assert.equal(recorder.state, 'recording', 'the completed lap stays on screen before stopping');
-    tick(11500);
+    assert.equal(calls.filter(c => c[0] === 'closePath').length, 4, 'both canvases close the fixed outline');
+    for (let i = 0; i < 89; i++) captureTick();
+    assert.equal(recorder.state, 'recording', 'the final hold lasts the full 1.5 seconds');
+    captureTick();
     assert.equal(recorder.state, 'inactive'); assert.equal(get('settings').disabled, false);
     assert.ok(get('downloadLink').href.startsWith('blob:'));
-    listeners.get('pagehide')();
+    assert.equal(get('downloadLink').download, `fourier-outline-N${fixedN}.webm`);
+    assert.equal(get('downloadLink').textContent, 'Download WebM');
+
+    mp4Supported = true;
+    get('presetSelect').value = 'knight';
+    get('presetSelect').dispatch('change', { target: { value: 'knight', selectedOptions: [{ textContent: 'Chess knight' }] } });
+    get('playbackMode').value = 'ramp'; get('playbackMode').dispatch('change');
+    get('speedSlider').value = '1000'; get('speedSlider').dispatch('input');
+    assert.ok(get('recordingNote').textContent.includes('MP4 · about 2.6 s (11 laps + 1.5 s hold)'));
+    get('btnRecord').dispatch('click');
+    const rampRecorder = recorders.at(-1), closed = new Set();
+    assert.equal(rampRecorder.mimeType, 'video/mp4;codecs=avc1');
+    captureTick(); // Establish the first timestamp after restart.
+    for (let i = 0; i < 6; i++) captureTick();
+    assert.equal(get('circleVal').textContent, 1); assert.equal(rampRecorder.state, 'recording', 'N=1 closure does not stop the ramp');
+    assert.equal(calls.filter(c => c[0] === 'closePath').length, 4); closed.add(1);
+    globalThis.document.hidden = true; listeners.get('visibilitychange')();
+    assert.equal(rampRecorder.state, 'paused'); captureTick(10000);
+    assert.equal(get('circleVal').textContent, 1, 'hidden time does not advance the ramp');
+    globalThis.document.hidden = false; listeners.get('visibilitychange')();
+    assert.equal(rampRecorder.state, 'recording'); captureTick();
+    for (let i = 0; i < 60; i++) {
+      captureTick();
+      if (calls.filter(c => c[0] === 'closePath').length === 4) closed.add(get('circleVal').textContent);
+      assert.equal(rampRecorder.state, 'recording', 'all ramp steps finish before the hold');
+    }
+    assert.deepEqual([...closed], [...RAMP_STEPS]); assert.equal(get('circleVal').textContent, 100);
+    for (let i = 0; i < 89; i++) captureTick();
+    assert.equal(rampRecorder.state, 'recording'); captureTick();
+    assert.equal(rampRecorder.state, 'inactive');
+    assert.equal(get('downloadLink').download, 'fourier-knight-ramp.mp4');
+    assert.equal(get('downloadLink').textContent, 'Download MP4');
+    assert.ok(get('status').textContent.includes('MP4'));
   } finally {
+    listeners.get('pagehide')?.();
     for (const [key, descriptor] of old) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
   }
 });

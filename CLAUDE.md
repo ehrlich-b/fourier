@@ -15,7 +15,7 @@ remains available. Keep sample RMS error normalized by the target bounding-box
 diagonal, and retain v1 and human-readable URL compatibility when changing v2.
 
 Run `npm test` and `node tools/knight-errors.mjs`. Renderer and UI tests run in
-Node with Canvas/DOM spies; real browser rendering, 60 fps and WebM playback
+Node with Canvas/DOM spies; real browser rendering, 60 fps and MP4/WebM playback
 require browser validation. Do not replace those checks with the spies.
 
 `deploy.sh` copies `index.html` and `src/` to nginx. Bryan runs deployment manually;
