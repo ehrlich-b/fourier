@@ -6,3 +6,4 @@ import "../test/test-canny.js";
 import '../test/test-silhouette.js';
 import '../test/test-svgpath.js';
 import '../test/test-realseries.js';
+import '../test/test-codec-v2.js';
