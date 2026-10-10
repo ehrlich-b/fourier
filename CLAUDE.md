@@ -18,5 +18,5 @@ Run `npm test` and `node tools/knight-errors.mjs`. Renderer and UI tests run in
 Node with Canvas/DOM spies; real browser rendering, 60 fps and MP4/WebM playback
 require browser validation. Do not replace those checks with the spies.
 
-`deploy.sh` copies `index.html` and `src/` to nginx. Bryan runs deployment manually;
+`scripts/deploy.sh` publishes `index.html` and `src/` as a content-addressed release under `/var/www/fourier-releases` and flips the `/var/www/fourier` symlink (nginx vhost and DNS live in `~/repos/infra`). Bryan runs deployment manually;
 agents must not execute production mutations. No generated build output ships.
