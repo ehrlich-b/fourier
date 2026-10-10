@@ -21,13 +21,14 @@ export function foregroundMask(data, width, height, { invert = false } = {}) {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
       data.length !== width * height * 4) throw new Error('Invalid image dimensions');
   const n = width * height;
-  const luminance = new Uint8Array(n);
+  const luminance = new Uint8Array(n), alpha = new Uint8Array(n);
   let transparent = false;
   for (let i = 0; i < n; i++) {
-    if (data[4 * i + 3] < 255) transparent = true;
+    alpha[i] = data[4 * i + 3];
+    if (alpha[i] < 255) transparent = true;
     luminance[i] = Math.round(0.2126 * data[4 * i] + 0.7152 * data[4 * i + 1] + 0.0722 * data[4 * i + 2]);
   }
-  const threshold = transparent ? 127 : otsuThreshold(luminance);
+  const threshold = otsuThreshold(transparent ? alpha : luminance);
   const mask = new Uint8Array(n);
   let count = 0, darkBorder = 0, border = 0;
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {

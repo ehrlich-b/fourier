@@ -25,16 +25,24 @@ test('app boots, switches inputs and modes, ramps, shares, and reports bad links
     getContext() { return context; }
     getBoundingClientRect() { return { left: 0, top: 0 }; }
     setPointerCapture() {} releasePointerCapture() {} click() {}
+    captureStream(fps) { this.captureFPS = fps; return { getTracks: () => [{ stop() {} }] }; }
   }
   for (const match of html.matchAll(/id="([^"]+)"/g)) elements.set(match[1], new Element(match[1]));
   const get = id => { const element = elements.get(id); assert.ok(element, `HTML contains ${id}`); return element; };
-  const old = new Map(['document', 'window', 'ResizeObserver', 'requestAnimationFrame', 'location', 'navigator'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const old = new Map(['document', 'window', 'ResizeObserver', 'requestAnimationFrame', 'location', 'navigator', 'MediaRecorder'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   let copied = '';
+  const recorders = [];
+  class FakeRecorder {
+    static isTypeSupported(type) { return type === 'video/webm;codecs=vp8'; }
+    constructor(stream, options) { this.stream = stream; this.mimeType = options.mimeType; this.state = 'inactive'; recorders.push(this); }
+    start() { this.state = 'recording'; }
+    stop() { this.state = 'inactive'; this.ondataavailable({ data: new Blob(['frame']) }); this.onstop(); }
+  }
   const globals = {
     document: { getElementById: get, createElement: () => new Element('generated'), addEventListener: (type, fn) => listeners.set(type, fn) },
     window: { devicePixelRatio: 2, matchMedia: () => ({ matches: false }), addEventListener: (type, fn) => listeners.set(type, fn) },
     ResizeObserver: class { observe() {} }, requestAnimationFrame: callback => callbacks.push(callback),
-    location: { hash: '', origin: 'https://example.test', pathname: '/' }, navigator: { clipboard: { writeText: async value => { copied = value; } } }
+    MediaRecorder: FakeRecorder, location: { hash: '', origin: 'https://example.test', pathname: '/' }, navigator: { clipboard: { writeText: async value => { copied = value; } } }
   };
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
   setCompressor(b => zlib.deflateSync(b), b => zlib.inflateSync(b));
@@ -66,6 +74,15 @@ test('app boots, switches inputs and modes, ramps, shares, and reports bad links
     get('mainCanvas').dispatch('pointermove', { pointerId: 1, clientX: 300, clientY: 300 });
     get('mainCanvas').dispatch('pointerup', { pointerId: 1 }); tick(5200);
     assert.equal(get('btnRecord').disabled, false); assert.ok(get('status').textContent.startsWith('Your outline'));
+    get('playbackMode').value = 'fixed'; get('playbackMode').dispatch('change');
+    get('btnRecord').dispatch('click');
+    assert.equal(get('settings').disabled, true); assert.equal(get('btnPlay').disabled, true);
+    const recorder = recorders.at(-1); tick(6000);
+    for (let i = 1; i <= 51; i++) tick(6000 + i * 100);
+    assert.equal(recorder.state, 'recording', 'the completed lap stays on screen before stopping');
+    tick(11500);
+    assert.equal(recorder.state, 'inactive'); assert.equal(get('settings').disabled, false);
+    assert.ok(get('downloadLink').href.startsWith('blob:'));
     listeners.get('pagehide')();
   } finally {
     for (const [key, descriptor] of old) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }

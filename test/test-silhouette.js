@@ -72,3 +72,9 @@ test('largest 8-connected component wins, holes fill and diagonal saddles stay c
 test('empty alpha image gives a useful error instead of an invented contour', () => {
   assert.throws(() => extractSilhouette(new Uint8ClampedArray(400), 10, 10), /No silhouette/);
 });
+
+test('faint alpha silhouettes use the alpha distribution instead of disappearing below 50% opacity', () => {
+  const image = raster(70, 70, (x, y) => (x - 35) ** 2 + (y - 35) ** 2 < 20 ** 2, { alpha: true });
+  for (let i = 3; i < image.data.length; i += 4) if (image.data[i]) image.data[i] = 80;
+  assertContour(extractSilhouette(image.data, 70, 70), image);
+});

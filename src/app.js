@@ -16,7 +16,7 @@ const settings = { mode: 'real', playback: 'fixed', order: 'frequency', N: 10, s
 let scene = null, prepared = null, playback = null, playing = true, dirty = true;
 let width = 1, height = 1, lastTime = null, zoom = 1, drawing = false, pointer = null, points = [];
 let imagePixels = null, inputGeneration = 0, recording = null, recordingContext = null, downloadURL = null;
-let statusTimer = null, pinchDistance = 0;
+let statusTimer = null, pinchDistance = 0, recordingFinishAt = null, recordingStopping = false;
 
 function status(message = '', error = false, duration = 6000) {
   clearTimeout(statusTimer); $('status').textContent = message; $('status').classList.toggle('error', error);
@@ -70,13 +70,13 @@ function clearDownload() {
   downloadURL = null; $('downloadLink').classList.add('hidden'); $('downloadLink').removeAttribute('href');
 }
 function finishRecordingUI() {
-  recording = null; recordingContext = null; $('settings').disabled = false;
+  recording = null; recordingContext = null; recordingFinishAt = null; recordingStopping = false; $('settings').disabled = false;
   $('btnRecord').textContent = 'Record portrait'; $('btnRecord').classList.remove('active'); syncUI();
 }
-function stopRecording() { if (recording) { $('btnRecord').textContent = 'Saving…'; $('btnRecord').disabled = true; recording.stop(); } }
+function stopRecording() { if (recording && !recordingStopping) { recordingStopping = true; $('btnRecord').textContent = 'Saving…'; $('btnRecord').disabled = true; recording.stop(); } }
 function startRecording() {
   try {
-    clearDownload(); restart();
+    clearDownload(); restart(); recordingFinishAt = null; recordingStopping = false;
     const exportCanvas = document.createElement('canvas');
     recording = createPortraitRecording(exportCanvas, {
       onComplete(blob) {
@@ -241,6 +241,14 @@ function frame(timestamp) {
     if (playback.finished) { playing = false; syncUI(); }
     dirty = true;
   }
+  if (recording && !recordingStopping) {
+    if (recordingFinishAt === null && (playback.finished || settings.playback === 'fixed' && playback.laps >= 1)) {
+      // Leave the completed drawing on the capture canvas through several
+      // paints before stop(), so the final closed lap reaches the encoder.
+      playing = false; playback.time = 1; recordingFinishAt = timestamp + 350; syncUI();
+    }
+    dirty = true;
+  }
   if (dirty) {
     if (drawing) {
       ctx.fillStyle = PALETTE.background; ctx.fillRect(0, 0, width, height);
@@ -252,7 +260,7 @@ function frame(timestamp) {
       renderScene(ctx, width, height, scene, prepared, playback, { ...settings, zoom });
       if (recording && recordingContext) {
         renderScene(recordingContext, PORTRAIT_SIZE.width, PORTRAIT_SIZE.height, scene, prepared, playback, { ...settings, zoom: 1, spectrum: false });
-        if (playback.finished || settings.playback === 'fixed' && playback.laps >= 1) stopRecording();
+        if (recordingFinishAt !== null && timestamp >= recordingFinishAt) stopRecording();
       }
     }
     dirty = false;
