@@ -1,39 +1,17 @@
-# TODO
+# Status
 
-## Phase 1: Core Engine [DONE]
-- [x] Scaffold index.html (canvas, controls, dark theme matching pendulbrot)
-- [x] Implement DFT (naive O(n^2))
-- [x] Epicycle renderer (amplitude-sorted, configurable N circles)
-- [x] Freehand drawing input on canvas
-- [x] Basic animation loop (play/pause/speed control)
-- [x] Circle count slider with live update
-- [x] Trail fade slider (16-bucket alpha batching)
-- [x] Retina/DPR canvas scaling
-
-## Phase 2: Image Pipeline [DONE]
-- [x] Image upload (file picker)
-- [x] Drag-drop image upload
-- [x] Grayscale + Gaussian blur
-- [x] Canny edge detection (Sobel, NMS, hysteresis)
-- [x] Path ordering: greedy nearest-neighbor
-- [x] Path ordering: 2-opt local improvement
-- [x] Point resampling (uniform arc-length, closed path)
-
-## Phase 3: Optimization Loop [REMOVED]
-- Removed: FFT truncation already gives good results, optimization was O(n^2) and hung the browser
-- [x] Comparison overlay (original vs reconstructed)
-
-## Phase 4: Sharing [DONE]
-- [x] Coefficient encoding (varint freq, float16 amp, uint16 phase)
-- [x] Pako compression + base64url
-- [x] Human-readable URL mode for small circle counts
-- [x] Human-readable URL encode (generate shareable URL)
-- [x] "Copy link" button
-- [x] Auto-detect and render from URL on page load
-
-## Phase 5: Polish [DONE]
-- [x] Spectrum view (amplitude bar chart)
-- [x] Mobile touch support (drawing, pinch/scroll zoom)
-- [x] Loading states and progress indicators
-- [x] Preset gallery (square, star, heart, infinity)
-- [x] deploy.sh script
+- [x] Default silhouette pipeline; alpha/Otsu, auto/manual inversion, largest
+  component, filled holes, ordered marching squares, smoothing and resampling.
+- [x] SVG path input covering all commands; original knight, cat and clef presets;
+  retain square, star, heart and infinity.
+- [x] Real coordinate Fourier series, reconstruction and normalized RMS error;
+  retain FFT-backed single complex chain and optional line art.
+- [x] Two projected chains, faint circles, bright arms, warm closed trace, live
+  N/error labels, arm ordering, Fixed and full-lap Ramp modes, DPR scaling.
+- [x] Portrait WebM recording and versioned sharing with legacy compatibility.
+- [x] Node numerical, contour, SVG, codec, layout, playback, recorder and UI tests;
+  knight error report in `tools/knight-errors.mjs`.
+- [x] Document the native ES-module architecture and manual `deploy.sh` workflow.
+- [ ] Coordinator browser gate: desktop/mobile and DPR layout; 60 fps at N=200
+  per real chain; upload/invert/line-art/SVG/freehand; both arm orders and modes;
+  ramp completion; v1/v2 link reload; 1080×1350 WebM final frame and playback.

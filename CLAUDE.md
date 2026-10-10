@@ -1,30 +1,22 @@
-# fourier.ehrlich.dev
+# Fourier
 
-Single-file vanilla JS website (like pendulbrot). No framework, no build step, no dependencies.
-Deployed via scp to nginx on DigitalOcean.
+Static Canvas 2D app. Native ES modules live under `src/`; `index.html` contains
+markup and CSS and loads `src/app.js`. Serve the repository as-is: no framework
+or build step. Node is needed only for tests and numerical tools. Pako loads
+from a CDN for compressed share links; it is not needed for tracing or recording.
 
-## Stack
+Images default to alpha/Otsu masks, largest connected component, filled holes,
+marching squares, contour smoothing and 1024 arc-length samples. Line art keeps
+the old Canny/path-order pipeline. SVG outlines and original presets use the
+pure SVG parser. Freehand input closes on release.
 
-- Single `index.html` with inline CSS and JS
-- Canvas 2D for epicycle rendering
-- Pako (inline/CDN) for URL compression
-- No npm, no bundler, no node_modules
+Two real coordinate series are the default. The amplitude-sorted complex chain
+remains available. Keep sample RMS error normalized by the target bounding-box
+diagonal, and retain v1 and human-readable URL compatibility when changing v2.
 
-## Architecture
+Run `npm test` and `node tools/knight-errors.mjs`. Renderer and UI tests run in
+Node with Canvas/DOM spies; real browser rendering, 60 fps and WebM playback
+require browser validation. Do not replace those checks with the spies.
 
-Image upload -> edge detection (Canny in JS) -> path ordering (TSP approximation) -> DFT -> optional iterative optimization -> epicycle animation.
-
-Coefficients are shareable via URL hash: `#c=<pako-compressed-base64url>`.
-
-## Conventions
-
-- Dark background, monospace font, controls top-left (match pendulbrot style)
-- Mobile-aware (touch, responsive canvas sizing)
-- requestAnimationFrame for animation, no setInterval
-- Device pixel ratio scaling for retina
-
-## Deploy
-
-```bash
-bash deploy.sh
-```
+`deploy.sh` copies `index.html` and `src/` to nginx. Bryan runs deployment manually;
+agents must not execute production mutations. No generated build output ships.
