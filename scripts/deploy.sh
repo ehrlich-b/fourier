@@ -5,7 +5,7 @@ if [[ ${1:-} == --remote ]]; then
   archive=$(mktemp)
   trap 'rm -f "$archive"' EXIT
   cat > "$archive"
-  exec bash "$0" "$archive" --root /var/www "$@"
+  bash "$0" "$archive" --root /var/www "$@"
 fi
 if (( $# == 0 )); then echo 'Usage: deploy.sh RELEASE.tar.gz [--dry-run] [--root DIR]' >&2; exit 1; fi
 archive=$1; shift
@@ -31,7 +31,7 @@ source=$(node - "$stage" <<'NODE'
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const root = process.argv[2], manifest = JSON.parse(fs.readFileSync(path.join(root, 'build.json')));
 if (!/^[a-f0-9]{40}$/.test(manifest.source) || !manifest.files || typeof manifest.files !== 'object' || Array.isArray(manifest.files)) throw Error('invalid manifest');
-const found = {};
+const found = Object.create(null);
 function walk(dir, prefix = '') {
   for (const name of fs.readdirSync(dir)) {
     const relative = prefix ? `${prefix}/${name}` : name, full = path.join(dir, name), stat = fs.lstatSync(full);

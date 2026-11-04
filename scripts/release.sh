@@ -8,7 +8,7 @@ trap 'rm -rf "$stage"' EXIT
 cp -R dist/. "$stage/"
 node - "$stage" "$source" <<'NODE'
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
-const [root, source] = process.argv.slice(2), files = {};
+const [root, source] = process.argv.slice(2), files = Object.create(null);
 function walk(dir, prefix = '') {
   for (const name of fs.readdirSync(dir).sort()) {
     const relative = prefix ? `${prefix}/${name}` : name, full = path.join(dir, name);

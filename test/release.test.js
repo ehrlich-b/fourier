@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readlinkSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readlinkSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -25,10 +25,25 @@ test('release archives and local deployments are verified and atomic', () => {
     run('tar', ['-czf', b, '-C', unpack, '.']);
     run('bash', ['scripts/deploy.sh', b, '--root', root]);
     assert.equal(readlinkSync(join(root, 'fourier')), `fourier-releases/${manifest.source}`); assert.ok(existsSync(join(root, first)));
+    writeFileSync(join(unpack, '__proto__'), 'unlisted');
+    run('tar', ['-czf', b, '-C', unpack, '.']); run('bash', ['scripts/deploy.sh', b, '--root', root], false);
+    assert.equal(readlinkSync(join(root, 'fourier')), `fourier-releases/${manifest.source}`);
+    rmSync(join(unpack, '__proto__'));
     const file = Object.keys(manifest.files)[0]; writeFileSync(join(unpack, file), 'tampered');
     run('tar', ['-czf', b, '-C', unpack, '.']); run('bash', ['scripts/deploy.sh', b, '--root', root], false);
     assert.equal(readlinkSync(join(root, 'fourier')), `fourier-releases/${manifest.source}`);
     const blocked = join(tmp, 'blocked'); mkdirSync(join(blocked, 'fourier'), { recursive: true });
     run('bash', ['scripts/deploy.sh', a, '--root', blocked], false);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('remote archive is removed after failure', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'fourier-remote-'));
+  try {
+    const result = spawnSync('bash', ['scripts/deploy.sh', '--remote'], {
+      input: 'invalid archive', env: { ...process.env, TMPDIR: tmp }, encoding: 'utf8'
+    });
+    assert.notEqual(result.status, 0);
+    assert.deepEqual(readdirSync(tmp), []);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
