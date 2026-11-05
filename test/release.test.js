@@ -47,3 +47,23 @@ test('remote archive is removed after failure', () => {
     assert.deepEqual(readdirSync(tmp), []);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test('remote wrapper deploys and dry runs, cleaning its uploaded archive', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'fourier-remote-success-'));
+  try {
+    const bin = join(tmp, 'bin'), uploads = join(tmp, 'uploads'), root = join(tmp, 'root');
+    mkdirSync(bin); mkdirSync(uploads);
+    writeFileSync(join(bin, 'bash'), '#!/bin/bash\nargs=("$@"); args[3]="$REMOTE_TEST_ROOT"; exec /bin/bash "${args[@]}"\n', { mode: 0o755 });
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: uploads, REMOTE_TEST_ROOT: root };
+    const archive = join(tmp, 'release.tar.gz');
+    const build = spawnSync('/bin/bash', ['scripts/release.sh', archive], { env: { ...env, TMPDIR: tmp }, encoding: 'utf8' });
+    assert.equal(build.status, 0, build.stderr);
+    const run = (...flags) => spawnSync('/bin/bash', ['scripts/deploy.sh', '--remote', ...flags], { input: readFileSync(archive), env, encoding: 'utf8' });
+    const dry = run('--dry-run'); assert.equal(dry.status, 0, dry.stderr);
+    assert.match(dry.stdout, /Would deploy/); assert.equal(existsSync(root), false);
+    assert.deepEqual(readdirSync(uploads), []);
+    const deployed = run(); assert.equal(deployed.status, 0, deployed.stderr);
+    assert.match(deployed.stdout, /Deployed/); assert.ok(readlinkSync(join(root, 'fourier')));
+    assert.deepEqual(readdirSync(uploads), []);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});

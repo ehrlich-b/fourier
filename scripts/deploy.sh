@@ -6,6 +6,7 @@ if [[ ${1:-} == --remote ]]; then
   trap 'rm -f "$archive"' EXIT
   cat > "$archive"
   bash "$0" "$archive" --root /var/www "$@"
+  exit
 fi
 if (( $# == 0 )); then echo 'Usage: deploy.sh RELEASE.tar.gz [--dry-run] [--root DIR]' >&2; exit 1; fi
 archive=$1; shift
