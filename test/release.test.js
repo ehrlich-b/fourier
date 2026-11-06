@@ -6,6 +6,8 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 function assertPublishedReadable(root) {
+  const parent = join(root, 'fourier-releases');
+  assert.equal(statSync(parent).mode & 0o001, 0o001, parent);
   const release = join(root, readlinkSync(join(root, 'fourier.ehrlich.dev')));
   function check(path) {
     const stat = statSync(path);
@@ -21,7 +23,7 @@ test('release archives and local deployments are verified and atomic', () => {
     const bin = join(tmp, 'bin'); mkdirSync(bin);
     writeFileSync(join(bin, 'ssh'), '#!/bin/sh\necho unexpected ssh >&2\nexit 99\n', { mode: 0o755 });
     const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
-    const run = (cmd, args, ok = true) => { const p = spawnSync(cmd, args, { env, encoding: 'utf8' }); assert.equal(p.status === 0, ok, `${cmd}: ${p.stderr}`); return p; };
+    const run = (cmd, args, ok = true) => { const p = spawnSync('bash', ['-c', 'umask 077; exec "$@"', 'test', cmd, ...args], { env, encoding: 'utf8' }); assert.equal(p.status === 0, ok, `${cmd}: ${p.stderr}`); return p; };
     const a = join(tmp, 'a.tar.gz'), b = join(tmp, 'b.tar.gz');
     run('bash', ['scripts/release.sh', a]); run('bash', ['scripts/release.sh', b]);
     assert.deepEqual(readFileSync(a), readFileSync(b));
@@ -31,6 +33,7 @@ test('release archives and local deployments are verified and atomic', () => {
     writeFileSync(join(root, 'fourier.ehrlich.dev', 'old.html'), 'old site');
     run('bash', ['scripts/deploy.sh', a, '--root', root]);
     assertPublishedReadable(root);
+    chmodSync(join(root, 'fourier-releases'), 0o700);
     chmodSync(join(root, readlinkSync(join(root, 'fourier.ehrlich.dev'))), 0o700);
     run('bash', ['scripts/deploy.sh', a, '--root', root]);
     assertPublishedReadable(root);

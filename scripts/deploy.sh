@@ -48,6 +48,7 @@ NODE
 )
 if (( dry )); then echo "Would deploy $source to $root/fourier.ehrlich.dev"; exit; fi
 mkdir -p "$root/fourier-releases"
+chmod a+x "$root/fourier-releases"
 target="$root/fourier-releases/$source"
 if [[ -e $target || -L $target ]]; then
   diff -qr "$stage" "$target" >/dev/null || { echo 'existing release differs' >&2; exit 1; }
