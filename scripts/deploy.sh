@@ -54,6 +54,7 @@ if [[ -e $target || -L $target ]]; then
 else
   cp -R "$stage" "$target"
 fi
+chmod -R a+rX "$target"
 link="$root/.fourier-$$"
 trap 'rm -rf "$stage"; rm -f "$link"' EXIT
 ln -s "fourier-releases/$source" "$link"
