@@ -17,22 +17,25 @@ test('release archives and local deployments are verified and atomic', () => {
     assert.deepEqual(readFileSync(a), readFileSync(b));
     const root = join(tmp, 'root');
     run('bash', ['scripts/deploy.sh', a, '--root', root, '--dry-run']); assert.equal(existsSync(root), false);
+    mkdirSync(join(root, 'fourier.ehrlich.dev'), { recursive: true });
+    writeFileSync(join(root, 'fourier.ehrlich.dev', 'old.html'), 'old site');
     run('bash', ['scripts/deploy.sh', a, '--root', root]);
-    const first = readlinkSync(join(root, 'fourier'));
+    assert.ok(readdirSync(join(root, 'fourier-releases')).some(name => name.startsWith('previous-') && readFileSync(join(root, 'fourier-releases', name, 'old.html'), 'utf8') === 'old site'));
+    const first = readlinkSync(join(root, 'fourier.ehrlich.dev'));
     const unpack = join(tmp, 'unpack'); mkdirSync(unpack); run('tar', ['-xzf', a, '-C', unpack]);
     const manifest = JSON.parse(readFileSync(join(unpack, 'build.json'))); manifest.source = 'b'.repeat(40);
     writeFileSync(join(unpack, 'build.json'), JSON.stringify(manifest));
     run('tar', ['-czf', b, '-C', unpack, '.']);
     run('bash', ['scripts/deploy.sh', b, '--root', root]);
-    assert.equal(readlinkSync(join(root, 'fourier')), `fourier-releases/${manifest.source}`); assert.ok(existsSync(join(root, first)));
+    assert.equal(readlinkSync(join(root, 'fourier.ehrlich.dev')), `fourier-releases/${manifest.source}`); assert.ok(existsSync(join(root, first)));
     writeFileSync(join(unpack, '__proto__'), 'unlisted');
     run('tar', ['-czf', b, '-C', unpack, '.']); run('bash', ['scripts/deploy.sh', b, '--root', root], false);
-    assert.equal(readlinkSync(join(root, 'fourier')), `fourier-releases/${manifest.source}`);
+    assert.equal(readlinkSync(join(root, 'fourier.ehrlich.dev')), `fourier-releases/${manifest.source}`);
     rmSync(join(unpack, '__proto__'));
     const file = Object.keys(manifest.files)[0]; writeFileSync(join(unpack, file), 'tampered');
     run('tar', ['-czf', b, '-C', unpack, '.']); run('bash', ['scripts/deploy.sh', b, '--root', root], false);
-    assert.equal(readlinkSync(join(root, 'fourier')), `fourier-releases/${manifest.source}`);
-    const blocked = join(tmp, 'blocked'); mkdirSync(join(blocked, 'fourier'), { recursive: true });
+    assert.equal(readlinkSync(join(root, 'fourier.ehrlich.dev')), `fourier-releases/${manifest.source}`);
+    const blocked = join(tmp, 'blocked'); mkdirSync(blocked); writeFileSync(join(blocked, 'fourier.ehrlich.dev'), 'blocked');
     run('bash', ['scripts/deploy.sh', a, '--root', blocked], false);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
@@ -63,7 +66,29 @@ test('remote wrapper deploys and dry runs, cleaning its uploaded archive', () =>
     assert.match(dry.stdout, /Would deploy/); assert.equal(existsSync(root), false);
     assert.deepEqual(readdirSync(uploads), []);
     const deployed = run(); assert.equal(deployed.status, 0, deployed.stderr);
-    assert.match(deployed.stdout, /Deployed/); assert.ok(readlinkSync(join(root, 'fourier')));
+    assert.match(deployed.stdout, /Deployed/); assert.ok(readlinkSync(join(root, 'fourier.ehrlich.dev')));
     assert.deepEqual(readdirSync(uploads), []);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+
+test('release rejects modified, staged, and untracked source inputs', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'fourier-dirty-'));
+  try {
+    const clone = join(tmp, 'clone');
+    const run = (cmd, args, cwd = process.cwd()) => spawnSync(cmd, args, { cwd, encoding: 'utf8' });
+    assert.equal(run('git', ['clone', '--quiet', '--shared', process.cwd(), clone]).status, 0);
+    for (const mode of ['modified', 'staged', 'untracked']) {
+      if (mode === 'untracked') writeFileSync(join(clone, 'extra.html'), 'extra');
+      else {
+        writeFileSync(join(clone, 'index.html'), 'changed');
+        if (mode === 'staged') assert.equal(run('git', ['add', 'index.html'], clone).status, 0);
+      }
+      const result = run('bash', ['scripts/release.sh', join(tmp, 'dirty.tar.gz')], clone);
+      assert.notEqual(result.status, 0); assert.match(result.stderr, /clean source tree/);
+      assert.equal(existsSync(join(tmp, 'dirty.tar.gz')), false);
+      assert.equal(run('git', ['reset', '--hard', 'HEAD'], clone).status, 0);
+      rmSync(join(clone, 'extra.html'), { force: true });
+    }
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ -n $(git status --porcelain=v1 --untracked-files=all --ignored -- . ':(exclude)node_modules' ':(exclude)dist') ]]; then
+  echo 'Release requires a clean source tree' >&2
+  exit 1
+fi
 source=$(git rev-parse HEAD)
 npm run build
 stage=$(mktemp -d)
