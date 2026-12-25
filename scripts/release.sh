@@ -6,10 +6,11 @@ if [[ -n $(git status --porcelain=v1 --untracked-files=all --ignored -- . ':(exc
   exit 1
 fi
 source=$(git rev-parse HEAD)
-npm run build
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cp -R dist/. "$stage/"
+mkdir "$stage/src"
+cp index.html "$stage/"
+find src -maxdepth 1 -name '*.js' ! -name 'alltests.js' -exec cp {} "$stage/src/" \;
 node - "$stage" "$source" <<'NODE'
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const [root, source] = process.argv.slice(2), files = Object.create(null);

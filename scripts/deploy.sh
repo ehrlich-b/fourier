@@ -24,7 +24,7 @@ if [[ -z $root ]]; then
   ssh root@104.131.94.68 "s=\$(mktemp); trap 'rm -f \"\$s\"' EXIT; printf %s '$encoded' | base64 -d > \"\$s\"; bash \"\$s\" --remote ${flags[*]}" < "$archive"
   exit
 fi
-[[ ! -e "$root/fourier.ehrlich.dev" || -d "$root/fourier.ehrlich.dev" || -L "$root/fourier.ehrlich.dev" ]] || { echo 'document root is not a directory or symlink' >&2; exit 1; }
+[[ ! -e "$root/fourier" || -d "$root/fourier" || -L "$root/fourier" ]] || { echo 'document root is not a directory or symlink' >&2; exit 1; }
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 tar -xzf "$archive" -C "$stage" --no-same-owner --no-same-permissions
@@ -46,7 +46,7 @@ if (JSON.stringify(Object.keys(found).sort()) !== JSON.stringify(Object.keys(man
 console.log(manifest.source);
 NODE
 )
-if (( dry )); then echo "Would deploy $source to $root/fourier.ehrlich.dev"; exit; fi
+if (( dry )); then echo "Would deploy $source to $root/fourier"; exit; fi
 mkdir -p "$root/fourier-releases"
 chmod a+x "$root/fourier-releases"
 target="$root/fourier-releases/$source"
@@ -59,14 +59,14 @@ chmod -R a+rX "$target"
 link="$root/.fourier-$$"
 trap 'rm -rf "$stage"; rm -f "$link"' EXIT
 ln -s "fourier-releases/$source" "$link"
-if [[ -d "$root/fourier.ehrlich.dev" && ! -L "$root/fourier.ehrlich.dev" ]]; then
+if [[ -d "$root/fourier" && ! -L "$root/fourier" ]]; then
   backup="$root/fourier-releases/previous-$(date +%s)-$$"
-  mv "$root/fourier.ehrlich.dev" "$backup"
-  if ! mv -Tf "$link" "$root/fourier.ehrlich.dev"; then
-    mv "$backup" "$root/fourier.ehrlich.dev"
+  mv "$root/fourier" "$backup"
+  if ! mv -Tf "$link" "$root/fourier"; then
+    mv "$backup" "$root/fourier"
     exit 1
   fi
 else
-  mv -Tf "$link" "$root/fourier.ehrlich.dev"
+  mv -Tf "$link" "$root/fourier"
 fi
 echo "Deployed $source"

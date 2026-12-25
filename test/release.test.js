@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 function assertPublishedReadable(root) {
   const parent = join(root, 'fourier-releases');
   assert.equal(statSync(parent).mode & 0o001, 0o001, parent);
-  const release = join(root, readlinkSync(join(root, 'fourier.ehrlich.dev')));
+  const release = join(root, readlinkSync(join(root, 'fourier')));
   function check(path) {
     const stat = statSync(path);
     assert.equal(stat.mode & (stat.isDirectory() ? 0o005 : 0o004), stat.isDirectory() ? 0o005 : 0o004, path);
@@ -29,31 +29,31 @@ test('release archives and local deployments are verified and atomic', () => {
     assert.deepEqual(readFileSync(a), readFileSync(b));
     const root = join(tmp, 'root');
     run('bash', ['scripts/deploy.sh', a, '--root', root, '--dry-run']); assert.equal(existsSync(root), false);
-    mkdirSync(join(root, 'fourier.ehrlich.dev'), { recursive: true });
-    writeFileSync(join(root, 'fourier.ehrlich.dev', 'old.html'), 'old site');
+    mkdirSync(join(root, 'fourier'), { recursive: true });
+    writeFileSync(join(root, 'fourier', 'old.html'), 'old site');
     run('bash', ['scripts/deploy.sh', a, '--root', root]);
     assertPublishedReadable(root);
     chmodSync(join(root, 'fourier-releases'), 0o700);
-    chmodSync(join(root, readlinkSync(join(root, 'fourier.ehrlich.dev'))), 0o700);
+    chmodSync(join(root, readlinkSync(join(root, 'fourier'))), 0o700);
     run('bash', ['scripts/deploy.sh', a, '--root', root]);
     assertPublishedReadable(root);
     assert.ok(readdirSync(join(root, 'fourier-releases')).some(name => name.startsWith('previous-') && readFileSync(join(root, 'fourier-releases', name, 'old.html'), 'utf8') === 'old site'));
-    const first = readlinkSync(join(root, 'fourier.ehrlich.dev'));
+    const first = readlinkSync(join(root, 'fourier'));
     const unpack = join(tmp, 'unpack'); mkdirSync(unpack); run('tar', ['-xzf', a, '-C', unpack]);
     const manifest = JSON.parse(readFileSync(join(unpack, 'build.json'))); manifest.source = 'b'.repeat(40);
     writeFileSync(join(unpack, 'build.json'), JSON.stringify(manifest));
     run('tar', ['-czf', b, '-C', unpack, '.']);
     run('bash', ['scripts/deploy.sh', b, '--root', root]);
     assertPublishedReadable(root);
-    assert.equal(readlinkSync(join(root, 'fourier.ehrlich.dev')), `fourier-releases/${manifest.source}`); assert.ok(existsSync(join(root, first)));
+    assert.equal(readlinkSync(join(root, 'fourier')), `fourier-releases/${manifest.source}`); assert.ok(existsSync(join(root, first)));
     writeFileSync(join(unpack, '__proto__'), 'unlisted');
     run('tar', ['-czf', b, '-C', unpack, '.']); run('bash', ['scripts/deploy.sh', b, '--root', root], false);
-    assert.equal(readlinkSync(join(root, 'fourier.ehrlich.dev')), `fourier-releases/${manifest.source}`);
+    assert.equal(readlinkSync(join(root, 'fourier')), `fourier-releases/${manifest.source}`);
     rmSync(join(unpack, '__proto__'));
     const file = Object.keys(manifest.files)[0]; writeFileSync(join(unpack, file), 'tampered');
     run('tar', ['-czf', b, '-C', unpack, '.']); run('bash', ['scripts/deploy.sh', b, '--root', root], false);
-    assert.equal(readlinkSync(join(root, 'fourier.ehrlich.dev')), `fourier-releases/${manifest.source}`);
-    const blocked = join(tmp, 'blocked'); mkdirSync(blocked); writeFileSync(join(blocked, 'fourier.ehrlich.dev'), 'blocked');
+    assert.equal(readlinkSync(join(root, 'fourier')), `fourier-releases/${manifest.source}`);
+    const blocked = join(tmp, 'blocked'); mkdirSync(blocked); writeFileSync(join(blocked, 'fourier'), 'blocked');
     run('bash', ['scripts/deploy.sh', a, '--root', blocked], false);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
@@ -84,7 +84,7 @@ test('remote wrapper deploys and dry runs, cleaning its uploaded archive', () =>
     assert.match(dry.stdout, /Would deploy/); assert.equal(existsSync(root), false);
     assert.deepEqual(readdirSync(uploads), []);
     const deployed = run(); assert.equal(deployed.status, 0, deployed.stderr);
-    assert.match(deployed.stdout, /Deployed/); assert.ok(readlinkSync(join(root, 'fourier.ehrlich.dev')));
+    assert.match(deployed.stdout, /Deployed/); assert.ok(readlinkSync(join(root, 'fourier')));
     assertPublishedReadable(root);
     assert.deepEqual(readdirSync(uploads), []);
   } finally { rmSync(tmp, { recursive: true, force: true }); }

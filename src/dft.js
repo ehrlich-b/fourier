@@ -1,3 +1,5 @@
+import { fftComplex } from './fft.js';
+
 // ============================================================
 // DFT
 // ============================================================
@@ -69,4 +71,32 @@ export function computeEpicycles(coefficients, t, n, cx, cy) {
   }
 
   return { circles, tipX: x + cx, tipY: y + cy };
+}
+
+// The renderer uses the existing FFT implementation so loading a 1024-point
+// contour costs O(M log M), while computeDFT remains a reference for tests.
+export function computeFFT(points) {
+  if (points.length < 2) throw new Error('At least two path samples are required');
+  const center = dftCentroid(points), M = points.length;
+  const re = Float64Array.from(points, p => p.x - center.x);
+  const im = Float64Array.from(points, p => p.y - center.y);
+  fftComplex(re, im);
+  return Array.from({ length: M }, (_, k) => {
+    const r = re[k] / M, i = im[k] / M;
+    return { freq: k <= M / 2 ? k : k - M, re: r, im: i, amp: Math.hypot(r, i), phase: Math.atan2(i, r) };
+  }).sort((a, b) => b.amp - a.amp);
+}
+
+export function complexSeriesError(coefficients, N, diagonal) {
+  const squared = coefficients.slice(N).reduce((sum, c) => sum + c.amp ** 2, 0);
+  return diagonal ? 100 * Math.sqrt(squared) / diagonal : 0;
+}
+
+export function reconstructComplex(coefficients, t, N = coefficients.length, cx = 0, cy = 0) {
+  let x = cx, y = cy;
+  for (let i = 0; i < Math.min(N, coefficients.length); i++) {
+    const c = coefficients[i], angle = 2 * Math.PI * c.freq * t + c.phase;
+    x += c.amp * Math.cos(angle); y += c.amp * Math.sin(angle);
+  }
+  return { x, y };
 }
